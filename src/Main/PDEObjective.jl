@@ -2,8 +2,8 @@
 # This file defines an abstract type for PDE-constrained optimal control problems of a special structure.
 module PDEObjective
 
-using FEMBundle
-using OptBundle
+using ..FEMBundle
+using ..OptBundle
 
 using LinearAlgebra
 using Printf
@@ -11,7 +11,7 @@ using Printf
 export AbstractPDEObjective
 
 # Evaluation routines (to be implemented)
-export G, G_t, Gy!, Gu!
+export G, G_t, Gy!, Gx!
 
 # Helper routines
 export i2t, t2i, trange0, trange
@@ -39,7 +39,7 @@ An abstract PDE-based optimization objective.
 
 It is assumed that the optimization problem has the following structure: 
 		Min ∫∫_Ω G(`x`,y) dA dt + ∫ G_t(`x`) dt
-		s.t. ∂y/∂t + ∑ᵢⱼ aᵢⱼ DᵢDⱼy + ∑ⱼ bⱼ Dⱼy + c y = ∑ᵢfᵢ`xᵢ`  on Ω×(`T0`,`T1`)
+		s.t. ∂y/∂t + ∑ᵢⱼ Dᵢ(aᵢⱼ Dⱼy) + ∑ⱼ bⱼ Dⱼy + c y = ∑ᵢfᵢ`xᵢ`  on Ω×(`T0`,`T1`)
 			 y(`T0`) = `state0`
 			 ∂y/∂n + g y = α  								 on Γ×(`T0`,`T1`)
 Here, y corresponds to `state` and Ω is described by `mesh`. The outer integral is over [`T0`, `T1`]. 
@@ -48,21 +48,21 @@ This range is discretized by an equidistant grid {tᵢ} with tᵢ = `T0` + i⋅`
 Several functions need to be implemented:
 	function G( obj, i, x_i )
 		Evaluates G at tᵢ and returns the value.
+	function G_t( obj, i, x_i )
+		Evaluates G_t at tᵢ and returns the value.
 	function Gy!( obj, Gyval, i, x_i )
 		Evaluates derivative of G w.r.t. the state y at tᵢ and stores it in Gyval.
-	function Gu!( obj, Guval, i, x_i ) end
-		Evaluates derivative of G w.r.t. the control x at tᵢ and stores it in Guval.
+	function Gx!( obj, Gxval, i, x_i ) end
+		Evaluates derivative of G w.r.t. the control x at tᵢ and stores it in Gxval.
 
 Furthermore, in the objective preamble, several matrices need to be assembled / precalculated:
-- `A`: contains contribution to weak form from coefficient functions aᵢⱼ, bⱼ, c aswell as from the boundary condition (function α)
+- `K`: contains contribution to weak form from coefficient functions aᵢⱼ, bⱼ, c as well as from the boundary condition (function α)
 - `M`: mass matrix
 - `F`: contains contributions from the right hand side (functions fᵢ independent of time) to the weak formulation
 	   aswell as from the boundary condition (function g)
 - `state0`: y at t=`T0` (of dimension `Nglobal_dofs`), will be entered into `state[:,1]`
-- `M_invA`: precalculated Matrix M⁻¹A
-- `M_invF`: precalculated Matrix M⁻¹F
-- `SMatLU`: precalculated LU Decomposition of I + `tau`⋅M⁻¹A
-- `AMatLU`: precalculated LU Decomposition of I + `tau`⋅(M⁻¹A)ᵀ
+- `SystemMat`: LU-decomposition of `M + tau*K`
+- `SystemMatT`: LU-decomposition of `M + tau*K'`
 """
 abstract type AbstractPDEObjective{T} <: AbstractObjectiveLazy{T}
 end
@@ -125,22 +125,27 @@ function trange( obj::AbstractPDEObjective )
 	return range(obj.T0+obj.tau,obj.T1,length=obj.nt)
 end
 
-# Special implicit euler method to calculate the state of the discretized time-dependent PDE
+# Implicit euler method to calculate the state of the discretized time-dependent PDE
 function impleuler_state!(obj,x)
+	nt, tau = obj.nt, obj.tau
 	obj.state[:,1] .= obj.state0
 	# Use precalculated LU Decomposition of state matrix
-	MMat = obj.SMatLU
+	MMat = obj.SystemMat
+	# Precalculate load terms
+	Fx  = obj.F*x
+    rhs = similar(obj.state0, Float64)
 
-	for i=2:obj.nt+1
+	@views for i=2:nt+1
+		mul!(rhs, obj.M, obj.state[:,i-1])
+		rhs += tau*Fx[:,i]
 		# Use precalculated Matrix for right hand side
-		obj.state[:,i] .= MMat \ (obj.state[:,i-1] + obj.tau*obj.M_invF*x[:,i-1])
+		ldiv!(obj.state[:,i], MMat, rhs)
 	end
 
 end
 
 # Implements eval_f_helper for AbstractODEObjectives
-function OptBundle.eval_f_helper( obj::AbstractPDEObjective, x, cache_me::Val{X}) where X
-
+function OptBundle.eval_f_helper( obj::AbstractPDEObjective, x, cache_me::Val{X}) where X	
 	## Solve time-dependent ODE with own implicit Euler
 	impleuler_state!(obj,hcat(x,x[:,end]))
 
@@ -155,56 +160,59 @@ function OptBundle.eval_f_helper( obj::AbstractPDEObjective, x, cache_me::Val{X}
 	return fval
 end
 
-# Special implicit euler method to calculate the adjoint of the discretized time-dependent PDE
+# Implicit euler method to calculate the adjoint of the discretized time-dependent PDE
 function impleuler_adjoint!(obj)
+	nt, tau = obj.nt, obj.tau
 	# Initialize Gy vector
 	Gyval = zeros(Float64,obj.Nglobal_dofs)
+	rhs   = zeros(Float64, obj.Nglobal_dofs)
 
-	obj.adjoint[:,obj.nt+1] .= 0
+	# Use precalculated LU Decomposition of adjoint Matrix
+	MMat = obj.SystemMatT
 
-	# Use precalculated LU Decomposition of A
-	MMat = obj.AMatLU
-	for i = obj.nt:-1:1
-		Gy!(obj,Gyval,i)
-		obj.adjoint[:,i] .= MMat \ (obj.adjoint[:,i+1] + obj.tau*Gyval)
-	end 
+	# Derivative of discretized objective means adjoint is not 0 at T due to trapezoidal rule
+    Gy!(obj, Gyval, nt+1)
+	@. rhs = -.5 * tau * Gyval
+	@views ldiv!(obj.adjoint[:,nt+1], MMat, rhs)
 
+	@views for i = nt:-1:1
+		Gy!(obj, Gyval, i)
+		mul!(rhs, obj.M, obj.adjoint[:,i+1])
+		@. rhs -= tau * Gyval
+		ldiv!(obj.adjoint[:,i], MMat, rhs)
+	end
 end
 
 function OptBundle.eval_df_helper( obj::AbstractPDEObjective )
-
-	# Calculate Fyᵀ, Fuᵀ using precalculated matrices M⁻¹A, M⁻¹F
-	FyvalT = -obj.M_invA'
-	FuT = obj.M_invF'
+    nt = obj.nt
 
 	## Solve ODE with implicit Euler
 	impleuler_adjoint!(obj)
 	obj.df .= 0.
 
-	# Calculate df
-	for i = 1:obj.nt
-		obj.df[:,i] += FuT*obj.adjoint[:,i]
+	@views begin
+		# Calculate df
+		mul!(obj.df[:,2:nt], obj.F', obj.adjoint[:,2:nt], -1.0, 0.0)
+        mul!(obj.df[:,nt],   obj.F', obj.adjoint[:,nt+1], -1.0, 1.0)
+
+		# Initialize Gx
+		Gxval = zeros(Float64, obj.nx)
+
+		# i = 0
+		for i = 1:nt
+			Gx!( obj, Gxval, i)
+			obj.df[:,i] += (i==1 ? .5 : 1.) .* Gxval
+		end
+
+		Gx!(obj, Gxval, nt+1)
+		obj.df[:,nt] .+= .5 .* Gxval
 	end
-
-	# Initialize Gu
-	Guval = zeros(Float64, obj.nx)
-
-	# i = 0
-	@views Gu!( obj, Guval, 1)
-	for i = 2:obj.nt
-		@views Gu!( obj, Guval, i)
-		obj.df[:,i] += Guval
-	end
-
 end
-
-
-## Some routines to test the derivatives
 
 function G end
 function G_t end
 function Gy! end
-function Gu! end
+function Gx! end
 
 end
 

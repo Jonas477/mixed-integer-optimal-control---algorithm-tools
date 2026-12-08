@@ -1,17 +1,13 @@
 # Mixed-Integer Optimal-Control - Algorithm & Tools
-A framework for mixed-integer optimal control problems with total variation regularization and algorithms to solve such problems numerically. Based on the paper *Vector-Valued Integer Optimal Control with TV Regularization* by Jonas Marko, Gerd Wachsmuth (2024), available on [arxiv](https://arxiv.org/abs/2411.06856).
-
-[![DOI](https://zenodo.org/badge/941955161.svg)](https://doi.org/10.5281/zenodo.15025947)
+A framework for mixed-integer optimal control problems with total variation regularization and algorithms to solve such problems numerically. Based on the paper *Vector-Valued Integer Optimal Control with TV Regularization* by Jonas Marko, Gerd Wachsmuth (2025), ([Link](https://www.esaim-cocv.org/articles/cocv/pdf/2025/01/cocv240231.pdf)) and on the results of the thesis *Mixed-Integer Optimal Control Problems With Total Variation Regularization* by Jonas Marko (2026).
 
 # Features
 ### Modelling & Solving mixed-integer optimal control problems
-The toolbox can handle abstract mixed-integer optimal control problems, where an objective is minimized with respect to a control using its first order derivative information. The user needs to implement the objective and derivative calculation for these problems.
+The toolbox can handle abstract mixed-integer optimal control problems, where an objective is minimized with respect to a control using its first-order derivative information. The user needs to implement the objective and derivative calculation for these problems.
 
-Contained are tools to solve ODE-constrained problems without state constraints. Constraints on the integer controls are possible. Furthermore, time-dependent PDE-constrained problems with PDEs of a special structure can be solved, more details can be found in the modelling section.
+Contained are tools to solve ODE-constrained problems without state constraints. Constraints on the integer control and bounds on the non-integer control are possible. Furthermore, time-dependent PDE-constrained problems with PDEs of a special structure can be solved, more details can be found in the modelling section.
 
-The solver is based on a trust-region method that utilizes dynamic programming approaches. Total variation regularization leads to solutions without chattering. 
-
-Note that we have also developed an algorithm for problems that additionally have non-integer controls, which will be released in the near future.
+The solver is based on a trust region-method that utilizes dynamic programming approaches for integer controls and a proximal-gradient method for non-integer controls. Total variation regularization leads to solutions without chattering.
 
 ### 2D FEM-method
 Incorporated in the toolbox are functions for generating meshes, defining a finite-element discretization of the function space and assembling the relevant matrices to solve 2-dimensional PDEs. There is a function to plot solutions using the `CairoMakie` package from Julia.
@@ -33,113 +29,49 @@ Assuming that [julia](https://julialang.org/) is installed on your machine, foll
 
 This will download and install all required packages.
 # Usage
+## Quickstart Guide
+The folder `src/Examples` contains several predefined problems, named `example_*name*.jl`. One can apply a trust region-based solver or a proximal gradient based solver to one of these problems by first including the script `run_example.jl` and then calling a solver using 
+```julia   
+run_example_TR(name::String; nt = nothing, beta = nothing, p = nothing, seed = nothing)
+run_example_prox(name::String; nt = nothing, beta = nothing, p = nothing, seed = nothing)
+```
+The string `name` is the identifier of the corresponding problem. A list of all available identifiers can be printed using `print(list_examples())`. Suitable parameter values are chosen for the predefined problems. There are optional arguments that can be assigned: The number of grid points `nt`, the TV-weight parameter `beta > 0`, a specification on the vector norm used by the TV functional `p` (≥ 1 or `Inf`) and a `seed` for generating initial controls.
+#### Example
+```julia-repl
+julia> include("run_example.jl")
+julia> run_example_TR("fishing")
+```
 ## Solver
-The trust-region algorithm `TRM` solves problems given as an `AbstractObjective` (more on this type in the modelling section below). 
+There are two different kinds of solvers available to solve problems given as an `AbstractObjective` (more on this type in the modelling section below). Four methods implement trust region-based algorithms in the file `src/Algorithms/trust-region.jl`, which can be called with
 
 ```julia   
-function TRM(obj::AbstractObjective, par::TRM_parameters = TRM_parameters(); x0 = rand_func(obj))
+TR_alt(obj::AbstractObjective, par::TR_parameters = TR_parameters(); x0 = rand_func(obj))
+TR_sim(obj::AbstractObjective, par::TR_parameters = TR_parameters(); x0 = rand_func(obj))
+TR(obj::AbstractObjective, par::TR_parameters = TR_parameters(); x0 = rand_func(obj))
+TR_bound(obj::AbstractObjective, par::TR_parameters = TR_parameters(); x0 = rand_func_bound(obj))
 ```
-The method is described in Chapter 5 of the aforementioned [paper](https://arxiv.org/abs/2411.06856). A problem description is given in the struct `obj`. The structure `par` contains parameters for the algorithm. There are predefined values in the struct `TRM_parameters`. The algorithm starts with an initial function `x0`, which is generated by the `rand_func` function in `HelpFunctions.jl` by default. The function `TRM` is implemented in the `multi-trust.jl` file.
-#### Example
+The methods are described in Chapters 5 and 6 of the aforementioned thesis. A problem description is given in the struct `obj`. The structure `par` contains parameters for the algorithm. There are predefined values in the struct `TR_parameters`. The algorithm starts with an initial function `x0`, which is generated by the `rand_func` function in `src/Main/AuxiliaryFunctions.jl` by default. `TR_alt` alternates between steps for the continuous-valued and integer-valued control. `TR_sim` and `TR` optimize w.r.t. these controls simultaneously in each step, where `TR_sim` uses distinct trust region-radii for the different kinds of controls, while `TR` uses just one trust region-adius. `TR_bound` uses a constraint on the number of admissible switches instead of a TV-penalization in the objective, as detailed in Chapter 3 of the thesis. Note that here, the struct `obj` needs the appropriate entries `κ`, `Gmax` and the initial function needs to be constructed with `rand_func_bound`.
 
-```julia-repl
-julia> include("multi-trust.jl")
-julia> obj = LVMObj()
-julia> J = TRM(obj)
-0.9398946251530471
+Two methods implemented in `src/Algorithms/prox-grad.jl` apply proximal-gradient based algorithms. The methods can be called with
+```julia   
+prox(obj::AbstractObjective, par::prox_parameters = prox_parameters(); x0 = rand_func(obj))
+prox_alt(obj::AbstractObjective, par::prox_parameters = prox_parameters(); x0 = rand_func(obj))
 ```
+Similarly to before, the struct `prox_parameters` contains predefined parameters for the algorithm. The function `prox_alt` alternates between steps for the continuous-valued and integer-valued control, while `prox` does simultaneous steps.
 
-There are some predefined problems given in the files `julia_opt/example_*problemname*.jl`. After including `multi-trust.jl`, these problems with suitably chosen parameter values are solved by typing `main("*problemname*")`. For more information on these problems, type `?example_*problemname*.jl`.
+The solution and gradient of the objective w.r.t. the control as well as the states (if the problem is constrained by a differential equation) may be plotted using `plot_results(obj; name = "problem")`, where the `name` argument gives an identifier used for saving. There are also specific plotting options for the predefined problems, which apply if `name` is the identifier of the predefined problem. If there are states, make sure that `eval_f!(obj)` was called before so that the states are calculated.
 
-The solution and gradient of the objective w.r.t. the control aswell as the states (if the problem is constrained by a differential equation) may be plotted using `plot_results(obj)`. If there are states, make sure that `eval_f!(obj)` was called before so that the states are calculated.
+## General usage
+Load an example by `obj = get_example(name)`, where `name` is the identifier for the problem. Choose optional values for certain fields of the example by adding them as keyword arguments. Load parameters by writing `par = TR_parameters()` or `par = prox_parameters()`. Choose different parameters by including them as optional arguments, e.g. activate logging with `log = true`. Apply a solver to these problems as described in the previous section. An object will be returned; its field `x` contains the solution as a matrix (the final control) and the field `df` contains the corresponding derivative. Calculate the objective value (of the differentiable part) with `eval_f!(obj)`. Calculate the total variation using `TV_p(obj.x,obj.p)`.
 
 ## Modelling problems
 The solver handles optimization problems given as a structure that inherits `AbstractObjective`. In the following, we will describe how to define an `AbstractObjectiveLazy` inheriting from `AbstractObjective` that has all necessary fields needed by the solver described above. Central in this definition are routines to calculate the objective of the problem and the derivative w.r.t. the control, which needs to be implemented by the user in the functions `eval_f_helper` and `eval_df_helper`. 
 
 To define an optimization problem, follow these steps:
-1. Open a new file `example_*yourexample*.jl` in the `julia_opt/` folder. Replace `*yourexample*` with some name of your example.
+1. Open a new file `example_*yourexample*.jl` in the `src/Examples/` folder. Replace `*yourexample*` with some name of your example.
 2. Paste the following code into the file:
 
-	```julia
-	module example_*yourexample*
-
-	using OptBundle
-	using Parameters
-
-	export ExampleObj
-
-	@with_kw struct ExampleObj <: AbstractObjectiveLazy{ Matrix{Float64} }
-		# Problem specification: Interval and discretization, number of controls and states
-		T0::Float64 = # ToDo
-		T1::Float64 = # ToDo
-		nt::UInt64 = # ToDo
-
-		# Admissible control values for each control
-		𝓥::Vector{Vector{Int64}} = # ToDo
-		iterator = OptBundle.product_iterator(𝓥)
-
-		# Necessary fields, do not modify
-		nu::UInt64 = 0 # inactive code for later release of non-integer controls
-		nv::UInt64 = length(𝓥) # Number of integer controls
-		nx::UInt64 = nu + nv # Total number of controls
-		tau::Float64 = (T1 - T0) / nt
-		x::Matrix{Float64} = Matrix{Float64}(undef, nx, nt)
-		f::Base.RefValue{Float64} = Ref(0.)
-		df::Matrix{Float64} = Matrix{Float64}(undef, nx, nt)
-		df_valid::Base.RefValue{Bool} = Ref(false)
-		f_evals::Base.RefValue{Int} = Ref(0)
-		df_evals::Base.RefValue{Int} = Ref(0)
-	end
-
-	# Need to implement objective calculation for AbstractObjectiveLazy - Object
-	function OptBundle.eval_f_helper( obj::ExampleObj,  x::Matrix{Float64}, cache)
-		# ToDo
-	end
-
-	# Need to implement derivative calculation for AbstractObjectiveLazy - Object
-	function OptBundle.eval_df_helper( obj::ExampleObj )
-		return nothing
-	end
-
-	end
-	```
-
-	You may rename `ExampleObj` in the struct to a fitting designation.
-3. In your file, edit all fields and functions with `# ToDo`:
-	- `T0`, `T1`: The time interval over which the problem is solved. 
-	- `nt`: Number of equidistant grid points used in the discretization of [`T0`,`T1`]
-	- `𝓥`: Vector containing at entry $i$ all admissible integer values of the $i$-th component of the control. As an example, if $u(t)\in\\{0,1\\}^2$, then `𝓥 = [[0,1],[0,1]]`
-	- `iterator`: An iterator object containing all admissible combinations of indices in `𝓥`. If, exemplary, only $(1,0)^\top$ and $(0,1)^\top$ are admissible values for a control, the iterator may only contain the tuples `(2,1)` and `(1,2)` for `𝓥 = [[0,1],[0,1]]`. 
-	There are predefined functions in `OptBundle` to generate such an iterator: 
-		- `OptBundle.product_iterator(𝓥)`: Returns an iterator cycling through all tuples of indices of the ragged array `𝓥`.
-		- `OptBundle.bounded_sum_iterator(𝓥,lower_bound, upper_bound)`: Returns an iterator cycling through all tuples of indices `l` of `𝓥` where the 
-		sum of all values in `𝓥[i][l[i]]` is in the range `[lower_bound, upper_bound]`. Example: The constraint $\sum_{i=1}^2 u_i(t) = 1$ for all $t\in [\mathrm{T0},\mathrm{T1}]$ can be modelled using `OptBundle.bounded_sum_iterator(𝓥,1,1)`.
-	- `OptBundle.eval_f_helper(obj,x,cache)`: Return the objective value for your problem  `obj` with a given control `x`, which is represented by a matrix of size `obj.nx` (number of controls) × `obj.nt` (timesteps).
-	- `OptBundle.eval_df_helper(obj)`: Calculate the derivative `df` for your problem `obj` corresponding to the control `obj.x` (represented as before) and return nothing. Note that the derivative $\frac{\partial f}{\partial u}$ is represented by a function $\nabla f$ and saved as a matrix `df` of size `obj.nx`×`obj.nt`. Then, the derivative in a direction $h$ is calculated as $(\nabla f, h)_{L^2}$.
-
-You can also define additional fields in the struct to save parameters, functions or other information on the problem used in the objective and derivative calculation. A field `y` in the struct is then called by `obj.y` in the functions `eval_f_helper`, `eval_df_helper`.
-
-Defining a problem as above is quite involved, which is why there are abstract types allowing for an easier definition of ODE-constrained problems and certain PDE-constrained problems. It can be beneficial to use the existing examples as an orientation.
-
-### ODE-constrained problems
-The abstract type `AbstractODEObjective` inheriting from `AbstractObjectiveLazy` implements `eval_f_helper` and `eval_df_helper` for ODE-constrained problems of the structure
-
-$$
-\begin{aligned}
-\text{Min}\ &\int_{\mathrm{T0}}^{\mathrm{T1}} G(t,y(t),u(t))\ \mathrm{d}t\\
-\text{s.t.}\ &y'(t) = F(t,y(t),u(t))\quad\text{on }(\mathrm{T0},\mathrm{T1}) \\
-			&y(\mathrm{T0}) = y_0
-\end{aligned}
-$$
-
-in the file `julia_opt/ODEObjective`. Here, $u$ is the control mapping to $\mathbb{R}^{n_x}$ and $y$ mapping to $\mathbb{R}^{n_y}$ the state. The calculation of the state and its adjoint employs an explicit euler scheme, which may behave poorly if the ODE is unstable.
-
-To define ODE-constrained problems, follow the steps of the last section with some adjustments: Instead of the code block in 2., use the following template:
-
 ```julia
-module example_*yourexample*
-
-using OptBundle, ODEObjective
 using Parameters
 
 export ExampleObj
@@ -149,16 +81,110 @@ export ExampleObj
 	T0::Float64 = # ToDo
 	T1::Float64 = # ToDo
 	nt::UInt64 = # ToDo
+	nu::UInt64 = # ToDo
 
 	# Admissible control values for each control
 	𝓥::Vector{Vector{Int64}} = # ToDo
 	iterator = OptBundle.product_iterator(𝓥)
+	
+	# Bounds for non-integer control
+	umin::Matrix{Float64} = # ToDo
+	umax::Matrix{Float64} = # ToDo
+
+	# TV parameters
+	β::Float64 = # ToDo
+	p = # ToDo
+
+	# Necessary fields, do not modify
+	nv::UInt64 = length(𝓥) # Number of integer controls
+	nx::UInt64 = nu + nv # Total number of controls
+	tau::Float64 = (T1 - T0) / nt
+	x::Matrix{Float64} = Matrix{Float64}(undef, nx, nt)
+	f::Base.RefValue{Float64} = Ref(0.)
+	df::Matrix{Float64} = Matrix{Float64}(undef, nx, nt)
+	df_valid::Base.RefValue{Bool} = Ref(false)
+	f_evals::Base.RefValue{Int} = Ref(0)
+	df_evals::Base.RefValue{Int} = Ref(0)
+end
+
+# Need to implement objective calculation for AbstractObjectiveLazy - Object
+function OptBundle.eval_f_helper( obj::ExampleObj,  x::Matrix{Float64}, cache)
+	# ToDo
+end
+
+# Need to implement derivative calculation for AbstractObjectiveLazy - Object
+function OptBundle.eval_df_helper( obj::ExampleObj )
+	return nothing
+end
+
+register_example!("*yourexample*",() -> ExampleObj)
+```
+You may rename `ExampleObj` in the struct to a fitting designation.
+3. In your file, edit all fields and functions with `# ToDo`:
+	- `T0`, `T1`: The time interval over which the problem is solved. 
+	- `nt`: Number of equidistant grid points used in the discretization of [`T0`,`T1`]
+	- `nu`: Number of non-integer controls.
+	- `𝓥`: Vector containing at entry $i$ all admissible integer values of the $i$-th component of the control. If there are no integer controls, use `𝓥 = []`.
+	As an example, if $u(t)\in\\{0,1\\}^2$, then `𝓥 = [[0,1],[0,1]]`
+	- `iterator`: An iterator object containing all admissible combinations of indices in `𝓥`. If, for example, only $(1,0)^\top$ and $(0,1)^\top$ are admissible values for a control, the iterator may only contain the tuples `(2,1)` and `(1,2)` for `𝓥 = [[0,1],[0,1]]`. 
+	There are predefined functions in `OptBundle` to generate such an iterator: 
+		- `OptBundle.product_iterator(𝓥)`: Returns an iterator cycling through all tuples of indices of the ragged array `𝓥`.
+		- `OptBundle.bounded_sum_iterator(𝓥,lower_bound, upper_bound)`: Returns an iterator cycling through all tuples of indices `l` of `𝓥` where the 
+		sum of all values in `𝓥[i][l[i]]` is in the range `[lower_bound, upper_bound]`. Example: The constraint $\sum_{i=1}^2 u_i(t) = 1$ for all $t\in [\mathrm{T0},\mathrm{T1}]$ can be modelled using `OptBundle.bounded_sum_iterator(𝓥,1,1)`.
+	- `umin,umax`: For problems with non-integer controls $\tilde u: (\mathrm{T0,T1})\to \mathbb{R}^{n_u}$, the pointwise bounds on these controls need to be declared as matrices `umin`, `umax` such that `umin[i,j]`$\leq \tilde u_i(t_j) \leq $`umax[i,j]`, where $t_j = \mathrm{T0} + j\cdot \Delta t$. If there are no bounds, use `-Inf` and `Inf` as pointwise bounds.
+	- `β`, `p`: TV-weight parameter and vector norm used to measure height of jumps
+	- `OptBundle.eval_f_helper(obj,x,cache)`: Return the objective value for your problem  `obj` with a given control `x`, which is represented by a matrix of size `obj.nx` (number of controls) × `obj.nt` (timesteps). Note that the first `obj.nu ` rows of `x` correspond to the non-integer controls, while the next `obj.nv` rows correspond to the integer controls.
+	- `OptBundle.eval_df_helper(obj)`: Calculate the derivative `df` for your problem `obj` corresponding to the control `obj.x` (represented as before) and return nothing. Note that the derivative $\frac{\partial f}{\partial u}$ is represented by a function $\nabla f$ and saved as a matrix `df` of size `obj.nx`×`obj.nt`. Then, the derivative in a direction $h$ is calculated as $(\nabla f, h)_{L^2}$.
+
+You can also define additional fields in the struct to save parameters, functions or other information on the problem used in the objective and derivative calculation. A field `y` in the struct is then called by `obj.y` in the functions `eval_f_helper`, `eval_df_helper`.
+
+If you want to use `TR_bound`, then instead of the fields `β`, `p`, choose values `κ` (integer between 1 and 4), `Gmax`, which describe the switch constraint. See also Chapter 3 of the thesis.
+
+Defining a problem as above is quite involved, which is why there are abstract types allowing for an easier definition of ODE-constrained problems and certain PDE-constrained problems. It can be beneficial to use the existing examples as an orientation.
+
+### ODE-constrained problems
+The abstract type `AbstractODEObjective` inheriting from `AbstractObjectiveLazy` implements `eval_f_helper` and `eval_df_helper` for ODE-constrained problems of the structure
+
+$$
+\begin{aligned}
+\text{Min}\ &\int_{\mathrm{T0}}^{\mathrm{T1}} G(t,y(t),x(t))\ \mathrm{d}t\\
+\text{s.t.}\ &y'(t) = F(t,y(t),x(t))\quad\text{on }(\mathrm{T0},\mathrm{T1}) \\
+			&y(\mathrm{T0}) = y_0
+\end{aligned}
+$$
+
+in the file `src/Main/ODEObjective`. Here, $x$ is the control (containing integer and non-integer parts) mapping to $\mathbb{R}^{n_x}$ and $y$ is the state mapping to $\mathbb{R}^{n_y}$. The calculation of the state and its adjoint employs an explicit Euler scheme, which may behave poorly if the ODE is unstable.
+
+To define ODE-constrained problems, follow the steps of the last section with some adjustments: Instead of the code block in 2., use the following template:
+
+```julia
+using Parameters
+
+export ExampleObj
+
+@with_kw struct ExampleObj <: AbstractODEObjective{ Matrix{Float64} }
+	# Problem specification: Interval and discretization, number of controls and states
+	T0::Float64 = # ToDo
+	T1::Float64 = # ToDo
+	nt::UInt64 = # ToDo
+	nu::UInt64 = # ToDo
+
+	# Admissible control values for each control
+	𝓥::Vector{Vector{Int64}} = # ToDo
+	iterator = OptBundle.product_iterator(𝓥)
+	
+	# Bounds for non-integer control
+    umin::Matrix{Float64} = # ToDo
+    umax::Matrix{Float64} = # ToDo
+
+	# TV parameters
+	β::Float64 = # ToDo
+	p = # ToDo
 
 	# Initial value for ODE
 	state0::Vector{Float64} = # ToDo
 
 	# Fields for ODEObjective, do not modify
-	nu::UInt64 = 0 # inactive code for later release of non-integer controls
 	nv::UInt64 = length(𝓥) # Number of integer Controls
 	ny::UInt64 = length(state0) # Number of states
 	nx::UInt64 = nu + nv # Total number of controls
@@ -183,7 +209,7 @@ function ODEObjective.Fy!( obj::ExampleObj, Fyval, i, y, x)
 	return nothing
 end
 
-function ODEObjective.Fu!( obj::ExampleObj, Fuval, i, y, x )
+function ODEObjective.Fx!( obj::ExampleObj, Fxval, i, y, x )
 	# ToDo
 	return nothing
 end
@@ -197,48 +223,45 @@ function ODEObjective.Gy!( obj::ExampleObj, Gyval, i, y, x )
 	return nothing
 end
 
-function ODEObjective.Gu!( obj::ExampleObj, Guval, i, y, x)
+function ODEObjective.Gx!( obj::ExampleObj, Gxval, i, y, x)
 	# ToDo
 	return nothing
 end
 
-end 
+register_example!("*yourexample*",() -> ExampleObj)
 ```
 
-Then, follow step 3., additionally specifying `state0` as the initial state $y_0$ of the ODE (as a vector of the same dimension as the image of $F$). Now, instead of coding the objective and derivative evaluation at a control, six functions need to be implemented, where `i` marks the grid point $t_i = \mathrm{T0} + i\cdot \Delta t$, $y(t_i) = $`y` and $u(t_i) =$`x`:
-- `ODEObjective.F!( obj::ExampleObj, Fval, i, y, x)`: Evalutation of the right hand side of the ODE `Fval`. Assign to `Fval` the value $F(t_i,y(t_i),u(t_i))\in\mathbb{R}^{\mathrm{obj.ny}}$.
-- `ODEObjective.Fy!( obj::ExampleObj, Fyval, i, y, x)`: Evaluation of the Jacobian of the right hand side w.r.t. the state $y$. Assign to `Fyval` the value $\frac{\partial F}{\partial y}(t_i,y(t_i),u(t_i))\in \mathbb{R}^{\mathrm{obj.ny}\times\mathrm{obj.ny}}$. 
-- `ODEObjective.Fu!( obj::ExampleObj, Fuval, i, y, x)`: Evaluation of the Jacobian of the right hand side w.r.t. the control $u$. Assign to `Fuval` the value $\frac{\partial F}{\partial u}(t_i,y(t_i),u(t_i))\in \mathbb{R}^{\mathrm{obj.ny}\times\mathrm{obj.nx}}$. 
-- `ODEObjective.G( obj::ExampleObj, i, y, x )`: Returns the value of $G(t_i, y(t_i), u(t_i))$.
-- `ODEObjective.Gy!( obj::ExampleObj, Gyval, i, y, x)`: Evaluation of the gradient of $G$ w.r.t. the state $y$. Assign to `Gyval` the value $\nabla_y G(t_i, y(t_i), u(t_i))\in \mathbb{R}^{\mathrm{obj.ny}}$.
-- `ODEObjective.Gu!( obj::ExampleObj, Guval, i, y, x)`: Evaluation of the gradient of $G$ w.r.t. the control $u$. Assign to `Guval` the value $\nabla_u G(t_i, y(t_i), u(t_i))\in \mathbb{R}^{\mathrm{obj.nx}}$.
+Then, follow step 3., additionally specifying `state0` as the initial state $y_0$ of the ODE (as a vector of the same dimension as the image of $F$). Now, instead of coding the objective and derivative evaluation at a control, six functions need to be implemented, where `i` marks the grid point $t_i = \mathrm{T0} + i\cdot \Delta t$, $y(t_i) = $`y` and $x(t_i) =$`x`:
+- `ODEObjective.F!( obj::ExampleObj, Fval, i, y, x)`: Evalutation of the right hand side of the ODE `Fval`. Assign to `Fval` the value $F(t_i,y(t_i),x(t_i))\in\mathbb{R}^{\mathrm{obj.ny}}$.
+- `ODEObjective.Fy!( obj::ExampleObj, Fyval, i, y, x)`: Evaluation of the Jacobian of the right hand side w.r.t. the state $y$. Assign to `Fyval` the value $\frac{\partial F}{\partial y}(t_i,y(t_i),x(t_i))\in \mathbb{R}^{\mathrm{obj.ny}\times\mathrm{obj.ny}}$. 
+- `ODEObjective.Fx!( obj::ExampleObj, Fxval, i, y, x)`: Evaluation of the Jacobian of the right hand side w.r.t. the control $x$. Assign to `Fxval` the value $\frac{\partial F}{\partial x}(t_i,y(t_i),x(t_i))\in \mathbb{R}^{\mathrm{obj.ny}\times\mathrm{obj.nx}}$. 
+- `ODEObjective.G( obj::ExampleObj, i, y, x )`: Returns the value of $G(t_i, y(t_i), x(t_i))$.
+- `ODEObjective.Gy!( obj::ExampleObj, Gyval, i, y, x)`: Evaluation of the gradient of $G$ w.r.t. the state $y$. Assign to `Gyval` the value $\nabla_y G(t_i, y(t_i), x(t_i))\in \mathbb{R}^{\mathrm{obj.ny}}$.
+- `ODEObjective.Gx!( obj::ExampleObj, Gxval, i, y, x)`: Evaluation of the gradient of $G$ w.r.t. the control $x$. Assign to `Gxval` the value $\nabla_x G(t_i, y(t_i), x(t_i))\in \mathbb{R}^{\mathrm{obj.nx}}$.
 
 ### PDE-constrained problems
-Similarly to ODE-constrained problems, the abstract type `AbstractPDEObjective` inherits from `AbstractObjectiveLazy` and implements `eval_f_helper` and `eval_df_helper` for certain PDE-constrained problems of the structure
+Similarly to ODE-constrained problems, the abstract type `AbstractPDEObjective` inherits from `AbstractObjectiveLazy` and implements `eval_f_helper` and `eval_df_helper` for PDE-constrained problems of the structure
 
 $$
 \begin{aligned}
-\text{Min}\ &\int_{\mathrm{T0}}^{\mathrm{T1}} \int_\Omega G(x,t,y(x,t),u(t)) \ \mathrm{d}x  \ \mathrm{d}t + \int_{\mathrm{T0}}^{\mathrm{T1}} G_t(t,u(t))  \ \mathrm{d}t\\
-\text{s.t.}\ &\frac{\partial y}{\partial t}(x,t) + \sum_{i=1}^2\sum_{j=1}^2 a_{ij}(x) \frac{\partial^2 y}{\partial x_i\partial x_j}(x,t) + \sum_{j=1}^2 b_j(x) \frac{\partial y}{\partial x_j}(x,t) + c(x) y(x,t) = \sum_{i=1}^{n_x}f_i(x)u_i(t)\quad\text{on } \Omega\times(\mathrm{T0},\mathrm{T1})\\  
-&y(x,0) = y_0(x)\quad\text{on } \Omega\\
-&\nabla_x y\cdot \mathrm{n} (x,t) + g(x) y(x,t) = \alpha(x)\quad\text{on } \Gamma\times (\mathrm{T0},\mathrm{T1})
+\text{Min}\ &\int_{\mathrm{T0}}^{\mathrm{T1}} \int_\Omega G(x,t,y(x,t),z(t)) \ \mathrm{d}x  \ \mathrm{d}t + \int_{\mathrm{T0}}^{\mathrm{T1}} G_t(t,z(t))  \ \mathrm{d}t\\
+\text{s.t.}\ &\frac{\partial y}{\partial t}(x,t) + \sum_{i,j=1}^2 \partial_{x_j} (a_{ij}(x) \partial_{x_i}y(x,t)) + \sum_{j=1}^2 b_j(x) \frac{\partial y}{\partial x_j}(x,t) + c(x) y(x,t) = \sum_{i=1}^{n_x}f_i(x)z_i(t)\quad\text{on } \Omega\times(\mathrm{T0},\mathrm{T1})\\  
+&y(x,\mathrm{T0}) = y_0(x)\quad\text{on } \Omega\\
+&(A\nabla_x y)\cdot \mathrm{n} (x,t) + g(x) y(x,t) = \alpha(x,t)\quad\text{on } \Gamma\times (\mathrm{T0},\mathrm{T1}),
 \end{aligned}
 $$
 
-in the file `julia_opt/PDEObjective`. Again, $u$ is the control. We have a space variable $x$ (note that we have used `x` as control variable in the code) and $\nabla_x y\cdot \mathrm{n}$ marks the derivative of $y$ w.r.t. $x$ in the direction of the normal $\mathrm{n}$ on the boundary of $\Omega$ given by $\partial\Omega = \Gamma$.
+i.e. problems constrained by linear parabolic equations of second order in the file `src/Main/PDEObjective`. Here, $z$ is the control. We have a space variable $x$ (note that we have used `x` as control variable in the code) and $A\nabla_x y\cdot \mathrm{n}$ marks the derivative of $y$ w.r.t. $x$ in the direction of the normal $\mathrm{n}$ on the boundary of $\Omega$ given by $\partial\Omega = \Gamma$.
 
 Follow step 1. as above. Instead of step 2., copy the following code:
 
 ```julia
-module example_*yourexample*
-
-using OptBundle, FEMBundle, PDEObjective
-using Parameters, LinearAlgebra
+using Parameters
 using SparseArrays
 
 export ExampleObj
 
-@with_kw struct ExampleObj <: AbstractObjectiveLazy{ Matrix{Float64} }
+@with_kw struct ExampleObj <: AbstractPDEObjective{ Matrix{Float64} }
 	
 	# Construct mesh using function below
 	mesh = construct_mesh()
@@ -258,6 +281,14 @@ export ExampleObj
 	# Admissible control values for each control
 	𝓥::Vector{Vector{Int64}} = # ToDo
 	iterator = OptBundle.product_iterator(𝓥)
+	
+	# Bounds for non-integer control
+    umin::Matrix{Float64} = # ToDo
+    umax::Matrix{Float64} = # ToDo
+
+	# TV parameters
+	β::Float64 = # ToDo
+	p = # ToDo
 
 	h_A = # ToDo
 	h_b = # ToDo
@@ -289,17 +320,17 @@ export ExampleObj
 	#------------------------------------------------------------------
 
 	# Assemble PDE Matrices using routines below, should not be necessary to modify them
-	A = assemble_stiffness(mesh,fe,quad,bquad,h_A,h_b,h_c,h_alpha)
-	M = assemble_mass(mesh,fe,quad)
-	F = assemble_rhs(mesh,fe,quad,bquad,h_g,rhs,nx)	
-	state0 = assemble_state0(mesh,fe,quad,M,y0)
+	K = assemble_stiffness(Val(:ExampleObj),mesh,fe,quad,bquad,h_A,h_b,h_c,h_alpha)
+	M = assemble_mass(Val(:ExampleObj),mesh,fe,quad)
+	MpdtK = M + tau*K
+	MpdtKT = M + tau*K'
+	F = assemble_rhs(Val(:ExampleObj),mesh,fe,quad,bquad,h_g,rhs,nx)	
+	state0 = assemble_state0(Val(:ExampleObj),mesh,fe,quad,M,y0)
 
 	# Precalculations for implicit Euler, do not modify
-	M_invA = calculate_M_invA(M,A)
-	M_invF = calculate_M_invF(M,F)
-	StateMat = spdiagm(ones(Nglobal_dofs)) +tau*M_invA
-	SMatLU = lu(StateMat)
-	AMatLU = lu(StateMat')
+	SystemMat = lu(MpdtK)
+	SystemMatT = lu(MpdtKT)
+
 end
 
 function construct_mesh()
@@ -307,12 +338,12 @@ function construct_mesh()
 	return mesh
 end
 
-# Returns value of G(y,u,t) where state vector resulting from FEM is already calculated
-function PDEObjective.G( obj::ExampleObj, i, u)
+# Returns value of G(y,x,t) where state vector resulting from FEM is already calculated
+function PDEObjective.G( obj::ExampleObj, i, x)
 	return # ToDo
 end
 
-function PDEObjective.G_t( obj::ExampleObj, i, u)
+function PDEObjective.G_t( obj::ExampleObj, i, x)
 	return # ToDo
 end
 
@@ -321,51 +352,28 @@ function PDEObjective.Gy!( obj::ExampleObj, Gyval, i)
 	return nothing
 end
 
-function PDEObjective.Gu!( obj::ExampleObj, Guval, i)
+function PDEObjective.Gx!( obj::ExampleObj, Gxval, i)
 	# ToDo
 	return nothing
 end
 
 ## Do not change the following routines
 #-------------------------------------------------------------------------------
-function assemble_stiffness(mesh,fe,quad,bquad,h_A,h_beta,h_c0,h_alpha)
+function assemble_stiffness(::Val{:ExampleObj},mesh,fe,quad,bquad,h_A,h_beta,h_c0,h_alpha)
 	# Stiffness Matrix
 	A, _ = area_integrator(mesh, fe, quad, h_A, h_beta, h_c0, nothing)
 	Q, _ = bdry_integrator(mesh,fe,bquad,h_alpha,nothing)
 	return A+Q
 end
 
-function assemble_mass(mesh,fe,quad)
-	# Stiffness Matrix
+function assemble_mass(::Val{:ExampleObj},mesh,fe,quad)
+	# Mass Matrix
 	M, _ = area_integrator(mesh, fe, quad, nothing, nothing, 1., nothing)
 	return M
 end
 
-# M⁻¹F
-function calculate_M_invF(M,F)
-	MM = cholesky(M)
-	MinvF = zeros(Float64, size(F))
-	_, cols = size(F)
-
-	for i=1:cols
-		MinvF[:,i] .= MM\F[:,i]
-	end
-	return MinvF
-end
-
-# M⁻¹A
-function calculate_M_invA(M,A)
-	MM = cholesky(M)
-	MinvA = zeros(Float64, size(A))
-	_, cols = size(A)
-	for i=1:cols
-		MinvA[:,i] .= MM\A[:,i]
-	end
-	return MinvA
-end
-
-# If rhs is Σ fᵢ(x)⋅uᵢ(t), evaluates the vector [f₁(x),…,fₙ(x)]
-function assemble_rhs(mesh,fe,quad,bquad,h_g,f,nx)
+# If rhs is Σ fᵢ(x)⋅zᵢ(t), evaluates the vector [f₁(x),…,fₙ(x)]
+function assemble_rhs(::Val{:ExampleObj},mesh,fe,quad,bquad,h_g,f,nx)
 
 	# Right hand side functions, every column is a function in the sum
 	F = zeros(Float64, ndofs(fe,mesh), nx)
@@ -380,45 +388,45 @@ function assemble_rhs(mesh,fe,quad,bquad,h_g,f,nx)
 end
 
 # Value of y at t=0
-function assemble_state0(mesh,fe,quad,M,y0)
+function assemble_state0(::Val{:ExampleObj},mesh,fe,quad,M,y0)
 	_, Y0 = area_integrator(mesh, fe, quad, nothing, nothing, nothing, y0)
 	return M \ Y0
 end
 
-end 
+register_example!("*yourexample*",() -> ExampleObj)
 ```
 
 Follow step 3. from before, additionally specifying the following fields:
-- `fe`: A finite element type for discretization of the functions space. Right now, only Lagrange elements of order 1,2 and 3 are supported and can be chosen by typing `fe = FE_Lagrange(k)`, where `k` is the order.
+- `fe`: A finite element type for discretization of the function space. Right now, only Lagrange elements of order 1,2 and 3 are supported and can be chosen by typing `fe = FE_Lagrange(k)`, where `k` is the order.
 - `QuadOrderA` / `QuadOrderB`: Exactness order for quadrature formula for area integrals / boundary integrals. Supported are the orders 1,...,6 for `QuadOrderA` and 1,3,5 for `QuadOrderB`.
-- `h_A`, `h_b`, `h_c`: These are anonymous functions (or `nothing`) given by `h_A = x -> [a₁₁(x),a₁₂(x);a₁₂(x),a₂₂(x)]`, `h_b = x -> [b₁(x),b₂(x)]` and `h_c = x -> c(x)`, where the functions $a_{ij}$, $b_j$ and $c$ appear in
+- `h_A`, `h_b`, `h_c`: Coefficient functions for the term 
 
-$$
-\sum_{i=1}^2\sum_{j=1}^2 a_{ij}(x) \frac{\partial^2 y}{\partial x_i\partial x_j}(x,t) + \sum_{j=1}^2 b_j(x) \frac{\partial y}{\partial x_j}(x,t) + c(x) y(x,t).
+$$\sum_{i,j=1}^2 \partial_{x_j} (a_{ij}(x) \partial_{x_i}y(x,t)) + \sum_{j=1}^2 b_j(x) \frac{\partial y}{\partial x_j}(x,t) + c(x) y(x,t),
 $$
 
-- `h_g`, `h_alpha`: Functions appearing in $\nabla_x y\cdot \mathrm{n} (x,t) + g(x) y(x,t) = \alpha(x)$, where `h_g = x -> g(x)`, `h_alpha = x -> α(x)` (or `nothing` if they are 0).
+where `h_A(x) = [a₁₁(x),a₁₂(x);a₁₂(x),a₂₂(x)]`, `h_b(x) = [b₁(x),b₂(x)]` and `h_c(x) = c(x)`. These can be anonymous functions (defined by `x -> function_value(x)`) or `nothing` (if they are 0).
+- `h_g`, `h_alpha`: Functions appearing in $(A\nabla_x y)\cdot \mathrm{n} (x,t) + g(x) y(x,t) = \alpha(x)$, where `h_g(x) = g(x)`, `h_alpha(x) = α(x)`. Can be anonymous functions or `nothing`
 - `y0`: Anonymous function mapping $x$ to $y_0(x)$
-- `rhs`: Vector of anonymous functions on the right hand side, i.e. `rhs = x -> [f₁(x),...,fₙₓ(x)]`, where `nx = obj.nx` and `fᵢ` is the function appearing in $\sum_{i=1}^{n_x}f_i(x)u_i(t).$
+- `rhs`: Vector of anonymous functions on the right hand side, i.e. `rhs(x) = [f₁(x),...,fₙₓ(x)]`, where `nx = obj.nx` and `fᵢ` is the function appearing in $\sum_{i=1}^{n_x}f_i(x)z_i(t)$.
 
-Additionally, some functions need to be implemented. Again, assume that `i` corresponds to the timestep $t_i = \mathrm{T0} + i\cdot \Delta t$ and that `x` corresponds to $u(t_i)$. It may be assumed that the state $y(x,t_i)$ is implicitly given in `obj.state[:, i]`. The entries of this vector are degrees of freedom corresponding to the finite element. Since the state is calculated for all `obj.Nglobal_dofs` degrees of freedom, the value at $x$ can be reconstructed or the whole integral can be calculated directly using the precalculated mass matrix `obj.M`.
+Additionally, some functions need to be implemented. Again, assume that `i` corresponds to the timestep $t_i = \mathrm{T0} + i\cdot \Delta t$ and that `x` corresponds to $z(t_i)$. It may be assumed that the state $y(x,t_i)$ is implicitly given in `obj.state[:, i]`. The entries of this vector are degrees of freedom corresponding to the finite element. Since the state is calculated for all `obj.Nglobal_dofs` degrees of freedom, the value at $x$ can be reconstructed or the whole integral can be calculated directly using the precalculated mass matrix `obj.M`.
 - `construct_mesh()`: Returns a mesh over $\Omega$. Available methods on mesh generation are highlighted in the next chapter. Recommended is the following approach: Generate a mesh over a predefined domain, i.e. over $[-1,1]^2$ by `mesh = mesh_library("squareg", 1.)`. Then, refine the mesh using `mesh = refine_all_cells(mesh)` until it is "fine" enough.
-- `PDEObjective.G( obj::ExampleObj, i, x)`: Returns $\int_\Omega G(x,t_i,y(x,t_i),u(t_i))\ \mathrm{d}x$. 
-- `PDEObjective.G_t( obj::ExampleObj, i, x)`: Returns $G_t(t_i,u(t_i))$, i.e. the part of the objective independent of the space variable.
-- `PDEObjective.Gy!( obj::ExampleObj, Gyval, i)`: Evaluation of the derivative of $\int_\Omega G(x,t,y,u)\ \mathrm{d}x$ w.r.t. the state $y$. Assign to `Gyval` a vector of dimension `obj.Nglobal_dofs` which can be interpreted as the gradient of `PDEObjective.G` w.r.t. `obj.state`.
-- `PDEObjective.Gu!( obj::ExampleObj, Guval, i)`: Evaluation of the gradient of $\int_\Omega G(x,t,y,u)\ \mathrm{d}x + G_t(t,u)$ w.r.t. the control $u$. Assign to `Guval` a vector with `obj.nx` entries.
+- `PDEObjective.G( obj::ExampleObj, i, x)`: Returns $\int_\Omega G(x,t_i,y(x,t_i),z(t_i))\ \mathrm{d}x$. 
+- `PDEObjective.G_t( obj::ExampleObj, i, x)`: Returns $G_t(t_i,z(t_i))$, i.e. the part of the objective independent of the space variable.
+- `PDEObjective.Gy!( obj::ExampleObj, Gyval, i)`: Evaluation of the derivative of $\int_\Omega G(x,t,y,z)\ \mathrm{d}x$ w.r.t. the state $y$. Assign to `Gyval` a vector of dimension `obj.Nglobal_dofs` which can be interpreted as the gradient of `PDEObjective.G` w.r.t. `obj.state`.
+- `PDEObjective.Gx!( obj::ExampleObj, Gxval, i)`: Evaluation of the gradient of $\int_\Omega G(x,t,y,z)\ \mathrm{d}x + G_t(t,z)$ w.r.t. the control $z$. Assign to `Gxval` a vector with `obj.nx` entries.
 
 ## FEM-Toolkit
-In the folder `julia_opt/julia_fem/`, there are various functions and tools that may be used to solve linear second order PDEs over twodimensional domains. Specifically, the form
+In the folder `src/Main/julia_fem/`, there are various functions and tools that may be used to solve linear second order PDEs over two-dimensional domains. Specifically, the form
 
 $$
-\sum_{i=1}^2\sum_{j=1}^2 a_{ij}(x) \frac{\partial^2 y}{\partial x_i\partial x_j}(x) + \sum_{j=1}^2 b_j(x) \frac{\partial y}{\partial x_j}(x) + c(x) y(x) = f(x)\quad\text{for }x\in\Omega
+\sum_{i,j=1}^2 \partial_{x_j} (a_{ij}(x) \partial_{x_i}y(x)) + \sum_{j=1}^2 b_j(x) \frac{\partial y}{\partial x_j}(x) + c(x) y(x) = f(x)\quad\text{for }x\in\Omega
 $$
 
 with a Robin boundary condition
 
 $$
-\frac{\partial y}{\partial n} + \alpha y = g\quad\text{on }\Gamma\quad\text{with }\alpha\geq 0
+(A\nabla_x y)\cdot \mathrm{n} + \alpha y = g\quad\text{on }\Gamma\quad\text{with }\alpha\geq 0
 $$
 
 or Dirichlet boundary condition $y=g$ on $\Gamma$ is assumed. These functionalities are bundled in `FEMBundle.jl`.
@@ -448,7 +456,7 @@ It is also possible to refine the cells designated in a vector `marker` using `r
 
 ### Defining a finite element
 In `FE.jl`, an abstract type `FE{T}` is defined, where `T` is the value of the shape functions. Only Lagrange elements of degrees 1,2 and 3 are implemented and can be defined by `FE_Lagrange(k)`, where `k` denotes the degree. Other elements such as Hermite elements may be added by designating all relevant functions. The available functions include:
-- `ndofs( ::FE, mesh )`: Number of global degrees of freedoms on `mesh`.
+- `ndofs( ::FE, mesh )`: Number of global degrees of freedom on `mesh`.
 - `nlocaldofs( ::FE)`: Number of local degrees of freedom (i.e. on one cell).
 - `flat_dofmap(fe::FE, mesh, idx)`: Returns the information from which the connectivity matrix can be constructed (vectors with nonzero rows and columns as well as values of sparse connectivity matrix).
 - `shape( fe::FE, lambda, ::Val{return_d} = Val(false), ::Val{return_H} = Val(false)) where {return_d, return_H}`: Returns as a vector the values of all local shape functions on
@@ -456,7 +464,7 @@ the reference cell evaluated at the point specified by the barycentric
 coordinates `lambda[1,:]`, `lambda[2,:]`, `lambda[3,:]`. The latter can be row vectors so that the evaluation is done simultaneously at all points, and a matrix is returned. If `return_d`/`return_H` are true, the derivative and hessian are also returned.
 - `dof(fe::FE,mesh, i, f)`: Evaluates global dof `i` on `mesh` at the function `f` (which is assumed to be given in usual Cartesian coordinates).
 - `local_dofs(fe::FE,f)`: Evaluates local dofs at the function `f` (which is assumed to be given in barycentric coordinates with 3 outputs).
-- `dirichlet_constraints(fe::FE,mesh)`: Returns a matrix containing 1 in each entry corresponding to a vertex where a dirichlet condition applies.
+- `dirichlet_constraints(fe::FE,mesh)`: Returns a matrix containing 1 in each entry corresponding to a vertex where a Dirichlet condition applies.
 
 ### Assembly
 The functions `area_integrator` and `bdry_integrator` may be employed to assemble the weak form of the PDE, i.e. the stiffness matrix, the mass matrix and the load vector. 
@@ -500,7 +508,7 @@ Here, $\alpha$ is given by `h_alpha` and $g$ is given by `h_g`. Also requires qu
 
 ### Solving a PDE
 
-After generating a mesh `mesh` and defining a finite element `fe`, the stiffness matrix `A` and the load `F` vector can be assembled by
+After generating a mesh `mesh` and defining a finite element `fe`, the stiffness matrix `A` and the load vector `F` can be assembled by
 
 ```julia
 A,F = area_integrator(mesh,fe,quad_area,h_A,h_beta,h_c,h_f)

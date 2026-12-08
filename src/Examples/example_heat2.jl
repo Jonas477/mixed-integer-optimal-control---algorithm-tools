@@ -1,31 +1,21 @@
-
-@doc raw"""
-An implementation of the heat distribution problem in Section 6.2 of *Vector-Valued 
-Integer Optimal Control with TV Regularization* by Jonas Marko and Gerd Wachsmuth, see
-<https://arxiv.org/abs/2411.06856>
-"""
-module example_heat
-
-using OptBundle
-using FEMBundle
-using PDEObjective
-
 using Parameters
-using Plots
 using LinearAlgebra
 using SparseArrays
 
-export HeatObj
+export Heat2Obj
 
 
-# ∂ₜ y + α Δₓy = f₁(t,x)u₁(t) + f₂(t,x)u₂(t) on Ω × [0,T] = [-1,1]² × [0,10] with boundary condition
-# ∂y/∂n + g y = α
-@with_kw struct HeatObj <: AbstractPDEObjective{ Matrix{Float64} }
+@doc raw"""
+A variant of the heat distribution problem (`example_heat.jl`), where there
+is an additional heater controlled by a non-integer control. The integer controls
+may only take the values 0 and 1.
+"""
+@with_kw struct Heat2Obj <: AbstractPDEObjective{ Matrix{Float64} }
 	
 	## FEM Data
 
 	# Construct mesh using function below
-	mesh = construct_mesh()
+	mesh = construct_mesh(Val(:Heat2Obj))
 	# Designate finite element type
 	fe = FE_Lagrange(2)
 
@@ -36,20 +26,29 @@ export HeatObj
 	# Problem data
 	T0::Float64 = 0.
 	T1::Float64 = 10.
-	nt::UInt64 = 500
+	nt::UInt64 = 512
+    nu::UInt64 = 1
+
+	# TV parameters
+	β::Float64 = 5.
+	p = 2
 	
 	# Admissible control values for each integer control
-	𝓥::Vector{Vector{Int64}} = [[0, 1, 2, 3, 4, 5], [0, 1, 2, 3, 4, 5]]
+	𝓥::Vector{Vector{Int64}} = [[0, 1], [0, 1]]
 	# Iterator containing admissible control combinations at any timestep
 	iterator = OptBundle.product_iterator(𝓥) # No restrictions on integer control
+    # Bounds on non-integer control
+	umin::Matrix{Float64} = zeros(Float64,1,nt)
+	umax::Matrix{Float64} = ones(Float64,1,nt)
 
-	## Parameters
+	## Other Parameters
 	# Coefficient for Heat Dispersion
-	alpha = 1.
+	alpha = .5
 	# Coefficients for Heater, c1 -> range of Heater (Large values mean smaller range),
 	# c2 -> strength of heating
-	c1 = [10.,10.]
-	c2 = [20.,20.]
+	c1 = [10.,10.,10.]
+	c2 = [150.,120.,120.]
+
 	# Coefficient for boundary condition
 	κ = .12
 	# Outside temperature
@@ -57,11 +56,12 @@ export HeatObj
 	temp0::Float64 = 10.
 	tempT::Float64 = 20.
 	# Weight for cost of heating
-	γ::Float64 = 10.
+	γ::Float64 = 1.
 
 	# Placement of Heaters
 	x1 = [-1,0]
-	x2 = [1,0]
+	x2 = [.5,-1]
+    x3 = [.5,1]
 
 	# Designate functions describing coefficient functions aᵢⱼ, bⱼ, c, g, alpha from
 	# ∂y/∂t + ∑ᵢⱼ aᵢⱼ DᵢDⱼy + ∑ⱼ bⱼ Dⱼy + c y = ∑ᵢfᵢ`xᵢ`(t) on Ω×(`T0`,`T1`)
@@ -76,7 +76,8 @@ export HeatObj
 	y0 = x -> temp0
 	# Functions on right hand side
 	rhs = [x -> c2[1]*exp.(-c1[1]*sum((x.-x1).^2, dims=1)),
-		 x -> c2[2]*exp.(-c1[2]*sum((x.-x2).^2, dims=1))]
+		 x -> c2[2]*exp.(-c1[2]*sum((x.-x2).^2, dims=1)),
+         x -> c2[3]*exp.(-c1[3]*sum((x.-x3).^2, dims=1))]
 
 	# Fields for PDEObjective, do not modify
 	#------------------------------------------------------------------
@@ -84,7 +85,6 @@ export HeatObj
 	bquad = edge -> quadrature_unit_triangle_bdry(edge,QuadOrderB)
 	Nglobal_dofs = ndofs(fe,mesh)
 	nquad = length(quad)
-	nu::UInt64 = 0 # Number of non-integer controls
 	nv = length(𝓥)
 	nx = nu + nv
 	tau::Float64 = (T1 - T0) / nt
@@ -99,25 +99,24 @@ export HeatObj
 	#------------------------------------------------------------------
 	
 	# Assemble target temperature distribution
-	yd = assemble_yd(mesh,fe,quad,Nglobal_dofs,nt,tempT)
+	yd = assemble_yd(Val(:Heat2Obj),mesh,fe,quad,Nglobal_dofs,nt,tempT)
 
 	# Assemble PDE Matrices using routines below, should not be necessary to modify them
-	A = assemble_stiffness(mesh,fe,quad,bquad,h_A,h_b,h_c,h_alpha)
-	M = assemble_mass(mesh,fe,quad)
-	F = assemble_rhs(mesh,fe,quad,bquad,h_g,rhs,nx)	
-	state0 = assemble_state0(mesh,fe,quad,M,y0)
+	K = assemble_stiffness(Val(:Heat2Obj),mesh,fe,quad,bquad,h_A,h_b,h_c,h_alpha)
+	M = assemble_mass(Val(:Heat2Obj),mesh,fe,quad)
+	MpdtK = M + tau*K
+	MpdtKT = M + tau*K'
+	F = assemble_rhs(Val(:Heat2Obj),mesh,fe,quad,bquad,h_g,rhs,nx)	
+	state0 = assemble_state0(Val(:Heat2Obj),mesh,fe,quad,M,y0)
 
 	# Precalculations for implicit Euler, do not modify
-	M_invA = calculate_M_invA(M,A)
-	M_invF = calculate_M_invF(M,F)
-	StateMat = spdiagm(ones(Nglobal_dofs)) +tau*M_invA
-	SMatLU = lu(StateMat)
-	AMatLU = lu(StateMat')
-	
+	SystemMat = lu(MpdtK)
+	SystemMatT = lu(MpdtKT)
+
 end
 
 # Get nice mesh by refining
-function construct_mesh()
+function construct_mesh(::Val{:Heat2Obj})
 	mesh = mesh_library("squareg", 1.)
 	for i=1:3
 		mesh = refine_all_cells(mesh)
@@ -127,21 +126,22 @@ function construct_mesh()
 end
 
 # Desired temperature = tempT
-function assemble_yd(mesh,fe,quad,Nglobal_dofs,nt,tempT)
+function assemble_yd(::Val{:Heat2Obj},mesh,fe,quad,Nglobal_dofs,nt,tempT)
 	return tempT*ones(Float64,Nglobal_dofs,nt+1)
 end
 
 # Returns value of G(y,u,t) where state vector resulting from FEM is already calculated
-function PDEObjective.G( obj::HeatObj, i, x)
+function PDEObjective.G( obj::Heat2Obj, i, u)
 
 	vec = obj.state[:,i] - obj.yd[:,i]
 
 	return .5*vec'*obj.M*vec
 end
 
-# γ ∑ᵢ ∫ uᵢ(t) dt 
-function PDEObjective.G_t( obj::HeatObj, i, x)
+# γ ∑ᵢ ∫ xᵢ(t) dt 
+function PDEObjective.G_t( obj::Heat2Obj, i, x)
 	return obj.γ*sum(x)
+	# return 0.
 end
 
 # Derivative w.r.t. obj.state =: U, meaning w.r.t. coefficient vector on mesh.
@@ -149,30 +149,32 @@ end
 # and pulling the sum out of the integral leads to ∑_i (Uᵢ-ydᵢ) ∑_K ∫_K φᵢφⱼ dx, 
 # where the last sum amounts to the mass matrix.
 # Use obj.x[:,i] if control is involved
-function PDEObjective.Gy!( obj::HeatObj, Gyval, i)
+function PDEObjective.Gy!( obj::Heat2Obj, Gyval, i)
 	Gyval .= obj.M*(obj.state[:,i] - obj.yd[:,i])
 	return nothing
 end
 
-# Use obj.x[:,i], obj.state[:,i]
-function PDEObjective.Gu!( obj::HeatObj, Guval, i)
-	Guval .= obj.γ*ones(Float64,obj.nx)
+function PDEObjective.Gx!(obj::Heat2Obj, Gxval, i)
+	Gxval .= obj.γ*ones(Float64,obj.nx)
 	return nothing
 end
 
-function test_f(n = 100)
+function test_f(::Val{:Heat2Obj},n = 100)
 	t1 = time()
-	obj = HeatObj(nt = n)
+	obj = Heat2Obj(nt = n)
 
 	println("Global dofs: ",obj.Nglobal_dofs)
 	time_assembly = (time() - t1)
 	println("Assembly:       $time_assembly","s")
-	u = obj.x
-	u[:,1:Int(obj.nt/2)] .= 3
-	u[1,Int(obj.nt/2):end] .= 2
-	u[2,Int(obj.nt/2):end] .= 4
+	x = obj.x
+	x .= 0
+	for i = 1:n
+		x[1,i] = i/100
+	end
+	x[2,1:Int(obj.nt/2)] .= 1
+	x[3,Int(obj.nt/2)+1:end] .= 1
 
-	fval = eval_f(obj,u)
+	fval = eval_f(obj,x)
 	time_final = (time() - t1)
 	println("Total Time:     $time_final","s")
 	println("---------------------------------")
@@ -180,89 +182,26 @@ function test_f(n = 100)
 	color_min = minimum(obj.state)
     color_max = maximum(obj.state)
     println("Minimum: $color_min, Maximum: $color_max")
-	animate_solution(obj.mesh,obj.state,obj.tau; v = u)
+	animate_solution(obj.mesh,obj.state,obj.tau; u = x[1,:], v = x[2:3,:])
 end
-
-function test_df(n = 100)
-	obj = HeatObj(nt = n)
-	u = obj.x
-	u .= 1	
-
-	falt = eval_f(obj,u)
-
-	t1 = time()
-
-	eval_df!(obj)
-	dfval = obj.df
-
-	time_final = (time() - t1)
-
-	println("Total Time:     $time_final","s")
-	println("---------------------------------")
-
-	# Calculate directional derivative
-	h = randn(size(u))
-	dfh = obj.tau*dot(dfval[:,1],h[:,1])
-	for i=2:obj.nt-1
-		dfh += obj.tau*dot(dfval[:,i],h[:,i])
-	end
-	dfh += obj.tau*dot(dfval[:,end],h[:,end])
-
-	println("dfh: $dfh, falt: $falt")
-	# Compare with finite differences
-	t = 10 .^ range(-10, 0, length=11)
-	err = zero(t)
-	f_diff = zero(t)
-	for j in eachindex(t)
-		fneu = eval_f(obj,u.+t[j]*h)
-		f_diff[j] = (fneu-falt)/t[j]		
-		err[j] = norm(f_diff[j] - dfh)
-	
-		println(t[j],", ",err[j])
-	end
-end
-
 
 ## Do not change the following routines
 #-------------------------------------------------------------------------------
-function assemble_stiffness(mesh,fe,quad,bquad,h_A,h_beta,h_c0,h_alpha)
+function assemble_stiffness(::Val{:Heat2Obj},mesh,fe,quad,bquad,h_A,h_beta,h_c0,h_alpha)
 	# Stiffness Matrix
 	A, _ = area_integrator(mesh, fe, quad, h_A, h_beta, h_c0, nothing)
 	Q, _ = bdry_integrator(mesh,fe,bquad,h_alpha,nothing)
 	return A+Q
 end
 
-function assemble_mass(mesh,fe,quad)
-	# Stiffness Matrix
+function assemble_mass(::Val{:Heat2Obj},mesh,fe,quad)
+	# Mass Matrix
 	M, _ = area_integrator(mesh, fe, quad, nothing, nothing, 1., nothing)
 	return M
 end
 
-# M⁻¹F
-function calculate_M_invF(M,F)
-	MM = cholesky(M)
-	MinvF = zeros(Float64, size(F))
-	_, cols = size(F)
-
-	for i=1:cols
-		MinvF[:,i] .= MM\F[:,i]
-	end
-	return MinvF
-end
-
-# M⁻¹A
-function calculate_M_invA(M,A)
-	MM = cholesky(M)
-	MinvA = zeros(Float64, size(A))
-	_, cols = size(A)
-	for i=1:cols
-		MinvA[:,i] .= MM\A[:,i]
-	end
-	return MinvA
-end
-
 # If rhs is Σ fᵢ(x)⋅uᵢ(t), evaluates the vector [f₁(x),…,fₙ(x)]
-function assemble_rhs(mesh,fe,quad,bquad,h_g,f,nx)
+function assemble_rhs(::Val{:Heat2Obj},mesh,fe,quad,bquad,h_g,f,nx)
 
 	# Right hand side functions, every column is a function in the sum
 	F = zeros(Float64, ndofs(fe,mesh), nx)
@@ -277,9 +216,9 @@ function assemble_rhs(mesh,fe,quad,bquad,h_g,f,nx)
 end
 
 # Value of y at t=0
-function assemble_state0(mesh,fe,quad,M,y0)
+function assemble_state0(::Val{:Heat2Obj},mesh,fe,quad,M,y0)
 	_, Y0 = area_integrator(mesh, fe, quad, nothing, nothing, nothing, y0)
 	return M \ Y0
 end
 
-end
+register_example!("heat2",() -> Heat2Obj)

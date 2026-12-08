@@ -1,31 +1,25 @@
+using Parameters
+using LinearAlgebra
+
+export ConvObj
+
 @doc raw"""
 An implementation of the signal reconstruction problem in Section 6.2 of *integer optimal control
 problems with total variation regularization* by Jonas Marko and Gerd Wachsmuth, see
 <https://www.esaim-cocv.org/articles/cocv/abs/2023/01/cocv220118/cocv220118.html>.
 """
-module example_convolution
-
-using OptBundle
-
-using Parameters
-using Plots
-using LinearAlgebra
-
-export ConvObj
-
-# Convolution Problem from Leyffer-Manns Paper
 @with_kw struct ConvObj <: AbstractObjectiveLazy{ Matrix{Float64} }
 	# Problem specification: Interval and discretization, number of controls and states
-	T0::Float64 = -1.
-	T1::Float64 = 1.
+	T0::Float64 = 0.
+	T1::Float64 = 2.
 	nt::UInt64 = 2048
+	nu::UInt64 = 0
 
 	# Admissible control values for each control
 	𝓥::Vector{Vector{Int64}} = [[-2, -1, 0, 1, 2]]
 	iterator = OptBundle.product_iterator(𝓥)
 
 	# Necessary fields, do not modify
-	nu::UInt64 = 0 # Number of non-integer Controls
 	nv::UInt64 = length(𝓥) # Number of integer controls
 	nx::UInt64 = nu + nv # Total number of controls
 	tau::Float64 = (T1 - T0) / nt
@@ -38,22 +32,22 @@ export ConvObj
 
 	# Intervals in which (T0,T1) is divided when approximating an integral with Gauß Legendre
 	# Use for kernel where antiderivative is unknown
-	#approx_quality::Int64 = 50
+	# approx_quality::Int64 = 50
 
-	# Parameters
+	# TV parameters
+	β::Float64 = .00001
+	p = 1
+
+	# Other Parameters
 	ω₀::Float64 = Float64(pi)
-	target = t -> .4*cos(2*pi*t)
+	target = t -> .4*cos(2*pi*(t-1))
 	# Convert target function to a vector over specified grid
 	fvec = f_to_vec(nt, T0, tau, target)
 
 	# Kernel function
 	k = t -> begin
-		if t < 0 
-			return 0
-		else
 			a = ω₀*(t-1)/sqrt(2)
 			return -(sqrt(2)/10)*ω₀*exp(-a)*sin(a)
-		end
 	end
 	
 	# Antiderivative of k
@@ -125,11 +119,11 @@ function toeplitz(T0::Float64, nt::Number, tau::Float64, int_k::Function)
 end
 
 # Need to implement objective calculation for AbstractObjectiveLazy - Object
-function OptBundle.eval_f_helper( obj::ConvObj,  u::Matrix{Float64}, cache)
+function OptBundle.eval_f_helper( obj::ConvObj,  x::Matrix{Float64}, cache)
 	
-	Ku = obj.K*u'
-	v = Ku-obj.fvec
-	val = .5*v'*obj.M*v
+	Kv = obj.K*x'
+	w = Kv-obj.fvec
+	val = .5*w'*obj.M*w
 	# val is a 1x1 Matrix
 	return val[1]
 end
@@ -153,35 +147,4 @@ function GaußLegendre5(f::Function, a::Number, b::Number)
 	return val
 end
 
-function test_df()
-	# Specify problem
-	obj = ConvObj()
-	
-	x = obj.x
-	x .= 1.
-	h = randn(size(x))
-
-	# Evaluate derivative in direction h
-	fval = eval_f!( obj )
-	eval_df!(obj)
-	df = obj.df
-	dfh = 0.
-
-	for i=1:obj.nt
-		dfh += df[:,i]'*h[:,i]
-	end
-
-	# Compare with finite differences
-	t = 10 .^ range(-10, 0, length=11)
-	err = zero(t)
-
-	for j in eachindex(t)
-		fnew = eval_f(obj,x.+t[j]*h)
-		temp = (fnew-fval)/t[j] - dfh		
-		err[j] = abs(temp)
-	
-		println(t[j],", ",err[j])
-	end
-end
-
-end
+register_example!("convolution",() -> ConvObj)

@@ -1,22 +1,18 @@
+
+using Parameters
+
+export LVMObj
+
 @doc raw"""
 An implementation of the Lotka-Volterra multimode fishing problem, see 
 <https://mintoc.de/index.php/Lotka_Volterra_Multimode_fishing_problem>.
 """
-module example_fishing
-
-using OptBundle, ODEObjective
-
-using Parameters
-using Plots
-
-export LVMObj
-
 @with_kw struct LVMObj <: AbstractODEObjective{ Matrix{Float64} }
 	
 	# Problem specification: Interval and discretization, number of controls and states
 	T0::Float64 = 0.
 	T1::Float64 = 12.
-	nt::UInt64 = 1200
+	nt::UInt64 = 2048
 
 	# Admissible control values for each control
 	𝓥::Vector{Vector{Int64}} = [[0, 1], [0, 1], [0, 1]]
@@ -26,7 +22,11 @@ export LVMObj
 	# Initial value for ODE
 	state0::Vector{Float64} = [0.5, 0.7]
 
-	# Parameters
+	# TV parameters
+	β::Float64 = .0001
+	p = 2
+
+	# Other Parameters
 	alpha::Float64 = 1.
 	beta:: Float64 = 1.
 	gamma::Float64 = 1.
@@ -69,9 +69,9 @@ function ODEObjective.Fy!( obj::LVMObj, Fyval, i, y, x)
 	return nothing
 end
 
-function ODEObjective.Fu!( obj::LVMObj, Fuval, i, y, x )
-	Fuval[1,:] = y[1] * -obj.c1 * obj.v1
-    Fuval[2,:] = y[2] * -obj.c2 * obj.v2
+function ODEObjective.Fx!( obj::LVMObj, Fxval, i, y, x )
+	Fxval[1,:] = y[1] * -obj.c1 * obj.v1
+    Fxval[2,:] = y[2] * -obj.c2 * obj.v2
 	return nothing
 end
 
@@ -87,40 +87,8 @@ function ODEObjective.Gy!( obj::LVMObj, Gyval, i, y, x )
 	return nothing
 end
 
-function ODEObjective.Gu!( obj::LVMObj, Guval, i, y, x)
+function ODEObjective.Gx!( obj::LVMObj, Gxval, i, y, x)
 	# Do nothing.
 end
 
-function test_df()
-	# Specify problem
-	obj = LVMObj()
-	
-	x = obj.x
-	x .= .5
-	h = randn(size(x))
-
-	# Evaluate derivative in direction h
-	fval = eval_f!( obj )
-	eval_df!(obj)
-	df = obj.df
-	dfh = 0.
-
-	for i=1:obj.nt
-		dfh += obj.tau*df[:,i]'*h[:,i]
-	end
-
-	# Compare with finite differences
-	t = 10 .^ range(-10, 0, length=11)
-	err = zero(t)
-
-	for j in eachindex(t)
-		fnew = eval_f(obj,x.+t[j]*h)
-		temp = (fnew-fval)/t[j] - dfh		
-		err[j] = abs(temp)
-	
-		println(t[j],", ",err[j])
-	end
-end
-
-# End module
-end
+register_example!("fishing",() -> LVMObj)

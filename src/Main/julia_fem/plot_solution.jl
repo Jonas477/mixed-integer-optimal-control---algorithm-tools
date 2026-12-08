@@ -227,7 +227,7 @@ function animate_solution(mesh,state,tau,name = ""; u = nothing, v = nothing, u_
     end
     
     # Save animation in a file
-    record(fig, name == "" ? "pde_solution_animation.mp4" : name*".mp4", 1:timesteps; framerate = 1/tau) do t
+    record(fig, name == "" ? "Animations/pde_solution_animation.mp4" : "Animation/"*name*".mp4", 1:timesteps; framerate = 1/tau) do t
         update_frame(t)
     end
 end

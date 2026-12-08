@@ -112,3 +112,5 @@ end
 # Needs to be implemented for concrete problem, first function returns objective value at x and second function changes field obj.df to correct gradient at obj.x.
 function eval_f_helper end
 function eval_df_helper end
+
+abstract type Solver_params end

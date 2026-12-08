@@ -3,7 +3,7 @@
 
 module ODEObjective
 
-using OptBundle
+using ..OptBundle
 
 using LinearAlgebra
 using Printf
@@ -11,7 +11,7 @@ using Printf
 export AbstractODEObjective
 
 # Evaluation routines to be implemented
-export G, Gy!, Gu!, F!, Fy!, Fu!
+export G, Gy!, Gx!, F!, Fy!, Fx!
 
 # Helper routines
 export i2t, t2i, trange0, trange
@@ -50,14 +50,14 @@ Several functions need to be implemented:
 		Evaluates G at tᵢ and returns the value.
 	function Gy!( obj, Gyval, i, state_i, x_i )
 		Evaluates derivative of G w.r.t. the state y at tᵢ and stores it in Gyval.
-	function Gu!( obj, Guval, i, state_i, x_i ) end
-		Evaluates derivative of G w.r.t. the control x at tᵢ and stores it in Guval.
+	function Gx!( obj, Gxval, i, state_i, x_i ) end
+		Evaluates derivative of G w.r.t. the control x at tᵢ and stores it in Gxval.
 	function F!( obj, Fval, i, state_i, x_i )
 		Evaluates the right-hand side of the ODE F at tᵢ and stores the value in Fval.
 	function Fy!( obj, Fyval, i, state_i, x_i)
 		Evaluates the Jacobian of F w.r.t. the state y at tᵢ and stores it in Fyval.
-	function Fu!( obj, Fuval, i, state_i, x_i)
-		Evaluates the Jacobian of F w.r.t. the control x at tᵢ and stores it in Fuval.
+	function Fx!( obj, Fxval, i, state_i, x_i)
+		Evaluates the Jacobian of F w.r.t. the control x at tᵢ and stores it in Fxval.
 """
 abstract type AbstractODEObjective{T} <: AbstractObjectiveLazy{T}
 end
@@ -125,126 +125,74 @@ end
 function OptBundle.eval_f_helper( obj::AbstractODEObjective, x, cache_me::Val{X}) where X
 	Fval = Vector{Float64}(undef, obj.ny)
 	state = copy(obj.state0)
+	nt, tau = obj.nt, obj.tau
 
 	# Evaluate objective, trapezoidal rule
-	fval = .5 * G(obj, 0, obj.state0, x[:,1] )
+	@views fval = .5 * G(obj, 0, obj.state0, x[:,1] )
 
 	# Forward Euler
-	for i in 0:obj.nt-1
+	@views for i in 0:nt-1
 		F!( obj, Fval, i, state, x[:,i+1])
-		@. state += obj.tau * Fval
+		@. state += tau * Fval
 
-		if X == true
-			obj.state[:,i+1] = state
-		end
+		X && (obj.state[:,i+1] .= state)
 
 		# Evaluate objective, trapezoidal rule
-		if i < obj.nt-1
-			@views fval += G(obj, i+1, state, x[:,i+2])
-		else
-			@views fval += .5 * G(obj, obj.nt-1, state, x[:,obj.nt] )
-		end
+		w = i < nt-1 ? 1.0 : 0.5
+        ii = i < nt-1 ? i+2 : nt
+        fval += w * G(obj, min(i+1, nt-1), state, x[:,ii])
 	end
 
-	fval *= obj.tau
+	return fval * tau
 end
 
 # Implements eval_df_helper for AbstractODEObjectives
 function OptBundle.eval_df_helper( obj::AbstractODEObjective )
 
+	nt, tau = obj.nt, obj.tau
 	Fyval = Matrix{Float64}(undef, obj.ny, obj.ny)
 	Gyval = Vector{Float64}(undef, obj.ny)
-	Fuval = Matrix{Float64}(undef, obj.ny, obj.nx)
-	Guval = Vector{Float64}(undef, obj.nx)
+	Fxval = Matrix{Float64}(undef, obj.ny, obj.nx)
+	Gxval = Vector{Float64}(undef, obj.nx)
 	Gyval .= 0.
-	Guval .= 0.
+	Gxval .= 0.
 	Fyval .= 0.
-	Fuval .= 0.
+	Fxval .= 0.
 
-	# Terminal condition
-	@views Gy!( obj, Gyval, obj.nt, obj.state[:,obj.nt], obj.x[:,obj.nt])
-	@. obj.adjoint[:,obj.nt] = -.5 * obj.tau * Gyval
+	@views begin
+		# Terminal condition
+		Gy!( obj, Gyval, nt-1, obj.state[:,nt], obj.x[:,nt])
+		@. obj.adjoint[:,nt] = -.5 * tau * Gyval
 	
-	# Forward Euler for the adjoint
-	for i = obj.nt-1:-1:1
-		@views Gy!( obj, Gyval, i, obj.state[:,i], obj.x[:,i+1])
-		@views Fy!( obj, Fyval, i, obj.state[:,i], obj.x[:,i+1])
-		@views obj.adjoint[:,i] .= obj.adjoint[:,i+1] + obj.tau * (Fyval'*obj.adjoint[:,i+1] - Gyval)
-	end
+		# Forward Euler for the adjoint
+		for i = nt-1:-1:1
+			Gy!( obj, Gyval, i, obj.state[:,i], obj.x[:,i+1])
+			Fy!( obj, Fyval, i, obj.state[:,i], obj.x[:,i+1])
+			obj.adjoint[:,i] .= obj.adjoint[:,i+1] + tau * (Fyval'*obj.adjoint[:,i+1] - Gyval)
+		end
 
-	obj.df .= 0.
+		obj.df .= 0.
 
-	for i = 1:obj.nt
-		state = (i==1) ? obj.state0 : obj.state[:,i-1]
-		@views Fu!(obj, Fuval, i-1, state, obj.x[:,i])
-		@views Gu!(obj, Guval, i-1, state, obj.x[:,i])
-		obj.df[:,i] .-= Fuval' * obj.adjoint[:,i]
-		obj.df[:,i] .+= Guval
-	end
-end
+		for i = 1:nt
+			state = (i==1) ? obj.state0 : obj.state[:,i-1]
+			Fx!(obj, Fxval, i-1, state, obj.x[:,i])
+			Gx!(obj, Gxval, i-1, state, obj.x[:,i])
+			obj.df[:,i] .-= Fxval' * obj.adjoint[:,i]
+			obj.df[:,i] .+= (i==1) ? .5 *Gxval : Gxval
+		end
 
-function test_Fy!( obj )
-	println("Testing Fy")
-	ny = obj.ny
-
-	y = randn(ny)
-	dy = randn(ny)
-	u = randn(obj.nx)
-	i = rand(1:obj.nt)
-
-	Fval = zeros(ny)
-	Fyval = zeros(ny,ny)
-	Fvalt = zeros(ny)
-
-	F!( obj, Fval, i, y, u )
-	Fy!( obj, Fyval, i, y, u)
-
-	t = 10 .^ range(-16, 0, length=17)
-	err = zero(t)
-
-	for j in eachindex(t)
-		F!( obj, Fvalt, i, y + t[j]*dy, u )
-
-		temp_vec =  (Fvalt - Fval) ./ t[j] - Fyval*dy
-		err[j] = norm( temp_vec )
-
-		@printf("%.2e %e\n", t[j], err[j] )
-	end
-end
-
-function test_Fu!( obj )
-	println("Testing Fu")
-
-	y = randn(obj.ny)
-	h = randn(obj.nx)
-	i = rand(1:obj.nt)
-	u = randn(obj.nx)
-
-	Fval = zeros(obj.ny)
-	Fvalt = zeros(obj.ny)
-	Fuval = zeros(obj.ny,obj.nx)
-
-	F!( obj, Fval, i, y, u )
-	Fu!( obj, Fuval, i, y, u )
-
-	t = 10 .^ range(-16, 0, length=17)
-	err = zero(t)
-
-	for j in eachindex(t)
-		F!( obj, Fvalt, i, y, u + t[j]*h )
-
-		temp_vec =  (Fvalt - Fval)./t[j] - (Fuval*h)
-		err[j] = norm( temp_vec )
-
-		@printf("%.2e %e\n", t[j], err[j] )
+		# x[:,nt] appears twice in eval_f (end of time interval in trapezoidal rule) -> contribution
+		# to df must be added
+		Gx!(obj, Gxval, nt-1, obj.state[:,nt], obj.x[:,nt])
+		obj.df[:,nt] .+= .5 .* Gxval
 	end
 end
 
 function G end
 function Gy! end
-function Gu! end
+function Gx! end
 function F! end
 function Fy! end
-function Fu! end
+function Fx! end
 
 end
